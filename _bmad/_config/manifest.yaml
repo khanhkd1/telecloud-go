@@ -1,0 +1,22 @@
+installation:
+  version: 6.11.0
+  installDate: 2026-08-27T14:05:47.761Z
+  lastUpdated: 2026-08-27T14:05:47.761Z
+modules:
+  - name: core
+    version: 6.11.0
+    installDate: 2026-08-27T14:05:47.683Z
+    lastUpdated: 2026-08-27T14:05:47.761Z
+    source: built-in
+    npmPackage: null
+    repoUrl: null
+  - name: bmm
+    version: 6.11.0
+    installDate: 2026-08-27T14:05:47.740Z
+    lastUpdated: 2026-08-27T14:05:47.761Z
+    source: built-in
+    npmPackage: null
+    repoUrl: null
+ides:
+  - antigravity-cli
+  - opencode
