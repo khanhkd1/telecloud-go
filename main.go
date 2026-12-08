@@ -88,7 +88,7 @@ func executeRestart() {
 }
 
 var (
-	version = "v3.8.8"
+	version = "v3.9.2"
 	commit  = "none"
 	date    = "unknown"
 )
@@ -187,6 +187,7 @@ func main() {
 	startCleanupTask(cfg)
 	startTrashCleanupTask(cfg)
 	startSessionCleanupTask()
+	startAbandonedFileRowCleanupTask()
 	// cancelCtx is used to signal the Telegram client to stop
 	appCtx, cancelApp := context.WithCancel(context.Background())
 	defer cancelApp()
@@ -458,6 +459,31 @@ func startSessionCleanupTask() {
 	}()
 }
 
+// startAbandonedFileRowCleanupTask purges placeholder `files` rows left behind
+// by a process that died before storing a file's first Telegram part. Such rows
+// are hidden from every listing but still occupy the filename, which silently
+// pushes the next upload of the same name to "name (1)". See
+// database.CleanupAbandonedFileRows.
+func startAbandonedFileRowCleanupTask() {
+	go func() {
+		ticker := time.NewTicker(6 * time.Hour)
+		defer ticker.Stop()
+		// Run once on boot: the rows this is meant to catch are precisely the
+		// ones left over from the previous run.
+		runOnce := func() {
+			if n, err := database.CleanupAbandonedFileRows(database.AbandonedFileRowAge); err != nil {
+				log.Printf("[Files] abandoned-row cleanup failed: %v", err)
+			} else if n > 0 {
+				log.Printf("[Files] purged %d abandoned placeholder row(s) with no Telegram content", n)
+			}
+		}
+		runOnce()
+		for range ticker.C {
+			runOnce()
+		}
+	}()
+}
+
 func startCleanupTask(cfg *config.Config) {
 	go func() {
 		ticker := time.NewTicker(1 * time.Hour)
@@ -473,16 +499,28 @@ func startCleanupTask(cfg *config.Config) {
 				}
 				if now.Sub(info.ModTime()) > 24*time.Hour {
 					os.Remove(path)
-					// Extract taskId from filename (taskId_filename)
-					filename := filepath.Base(path)
-					if idx := strings.Index(filename, "_"); idx != -1 {
-						taskId := filename[:idx]
-						database.DB.Exec("DELETE FROM upload_chunks WHERE task_id = ?", taskId)
-						database.DB.Exec("DELETE FROM upload_tasks WHERE id = ?", taskId)
-					}
 				}
 				return nil
 			})
+			// Both task IDs and filenames may contain '_', so the task cannot be
+			// parsed back out of "<taskID>_<filename>". Instead drop resume rows
+			// whose temp file is gone; otherwise a retry of the same file would
+			// skip chunks that no longer exist on disk.
+			var tasks []struct {
+				ID       string `db:"id"`
+				Filename string `db:"filename"`
+			}
+			if err := database.RODB.Select(&tasks, "SELECT id, filename FROM upload_tasks"); err == nil {
+				for _, t := range tasks {
+					if strings.Contains(t.ID, "..") || strings.ContainsAny(t.ID, "/\\") {
+						continue
+					}
+					if _, err := os.Stat(filepath.Join(cfg.TempDir, t.ID+"_"+filepath.Base(t.Filename))); os.IsNotExist(err) {
+						database.DB.Exec("DELETE FROM upload_chunks WHERE task_id = ?", t.ID)
+						database.DB.Exec("DELETE FROM upload_tasks WHERE id = ?", t.ID)
+					}
+				}
+			}
 		}
 	}()
 }

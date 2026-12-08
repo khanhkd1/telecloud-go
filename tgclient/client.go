@@ -3,8 +3,6 @@ package tgclient
 import (
 	"bufio"
 	"context"
-	crypto_rand "crypto/rand"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -65,9 +63,9 @@ var (
 	// processing of messages sequentially on a per-bot basis.
 	botMutexes sync.Map
 
-	AppConfig *config.Config
+	AppConfig            *config.Config
 	UserbotCooldownUntil time.Time
-	initializationDone int32
+	initializationDone   int32
 )
 
 func IsAuthorized() bool {
@@ -595,6 +593,12 @@ func VerifyLogGroup(ctx context.Context, cfg *config.Config) error {
 	return nil
 }
 
+// forgetLogGroupPeer drops the cached log-group peer of api so it is resolved
+// again on the next use.
+func forgetLogGroupPeer(api *tg.Client, logGroupIDStr string) {
+	botPeers.Delete(fmt.Sprintf("%p_%s", api, logGroupIDStr))
+}
+
 func resolveLogGroup(ctx context.Context, api *tg.Client, logGroupIDStr string) (tg.InputPeerClass, error) {
 	cacheKey := fmt.Sprintf("%p_%s", api, logGroupIDStr)
 	if val, ok := botPeers.Load(cacheKey); ok {
@@ -877,15 +881,6 @@ func registerBotUpdateHandlers(dispatcher *tg.UpdateDispatcher, botToken string)
 		}()
 		return nil
 	})
-}
-
-func cryptoRandInt64() (int64, error) {
-	var b [8]byte
-	_, err := crypto_rand.Read(b[:])
-	if err != nil {
-		return 0, err
-	}
-	return int64(binary.BigEndian.Uint64(b[:])), nil
 }
 
 // botMediaInfo holds normalized info extracted from any media type.
@@ -1315,7 +1310,7 @@ func sendDebouncedConfirmation(key confirmKey) {
 	} else {
 		var sb strings.Builder
 		sb.WriteString(fmt.Sprintf("✅ <b>Successfully received %d files:</b>\n", len(filenames)))
-		
+
 		maxShow := 15
 		for i, name := range filenames {
 			if i >= maxShow {
@@ -1324,7 +1319,7 @@ func sendDebouncedConfirmation(key confirmKey) {
 			}
 			sb.WriteString(fmt.Sprintf("• <code>%s</code>\n", name))
 		}
-		
+
 		sb.WriteString(fmt.Sprintf("\n📂 <b>Folder:</b> <code>/%s</code>\n☁️ <b>TeleCloud upload completed!</b>", folder))
 		confirmText = sb.String()
 	}

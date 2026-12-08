@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -40,9 +40,15 @@ func NewTelecloudFS(cfg *config.Config) webdav.FileSystem {
 	}
 }
 
-// cleanPath ensures paths start with / and don't end with /
+// cleanPath normalises a virtual path to the form stored in the database.
+// It must stay POSIX (`/`) on every OS: on Windows filepath.Clean rewrites `/`
+// to `\`, and the resulting `WHERE path = '\\'` matches nothing that was
+// written as `/` (including rows replicated from a Linux master).
 func cleanPath(p string) string {
-	p = filepath.Clean(p)
+	// path.Clean only treats `/` as a separator, so a Windows client that sent
+	// `\` would pass through unchanged. The database never stores those.
+	p = strings.ReplaceAll(p, "\\", "/")
+	p = path.Clean(p)
 	if p == "." || p == "" {
 		return "/"
 	}
@@ -55,13 +61,11 @@ func splitPath(p string) (string, string) {
 	if p == "/" {
 		return "/", ""
 	}
-	dir := filepath.Dir(p)
-	base := filepath.Base(p)
-	return dir, base
+	return path.Dir(p), path.Base(p)
 }
 
 func mapPath(userPath, username string, isAdmin bool) string {
-	cleanPath := filepath.Clean("/" + userPath)
+	cleanPath := cleanPath("/" + userPath)
 	if isAdmin {
 		return cleanPath
 	}
@@ -69,20 +73,6 @@ func mapPath(userPath, username string, isAdmin bool) string {
 		return "/" + username
 	}
 	return "/" + username + cleanPath
-}
-
-func unmapPath(dbPath, username string, isAdmin bool) string {
-	if isAdmin {
-		return dbPath
-	}
-	prefix := "/" + username
-	if dbPath == prefix {
-		return "/"
-	}
-	if strings.HasPrefix(dbPath, prefix+"/") {
-		return strings.TrimPrefix(dbPath, prefix)
-	}
-	return dbPath
 }
 
 func getUserInfo(ctx context.Context) (string, bool) {
@@ -171,12 +161,29 @@ func (fs *telecloudFS) OpenFile(ctx context.Context, name string, flag int, perm
 		return newFileWriter(ctx, fs.cfg, dir, base, true, username), nil
 	}
 
-	// Reading an existing file
-	// If file has no message_id and no file_parts, it's still being uploaded to Telegram
+	// Reading an existing file.
+	// No message_id and no file_parts means the Telegram upload is still in
+	// flight. This used to return ErrNotExist, but x/net/webdav's props() and
+	// propnames() open every file before reading its metadata (prop.go:169,
+	// :218 — there is no interface to opt out, unlike findContentType), so the
+	// error failed the whole PROPFIND with a 500. Clients read that as "the PUT
+	// I just finished did not stick" and re-uploaded the file, gigabytes at a
+	// time, each attempt minting another "name (n)" row and another concurrent
+	// Telegram stream. Hand back a metadata-only handle instead: Stat is
+	// accurate, and reads report the content is not retrievable yet.
 	if item.MessageID == nil {
 		parts, err := database.GetFileParts(item.ID)
 		if err != nil || len(parts) == 0 {
-			return nil, os.ErrNotExist
+			return &telecloudFile{
+				path:     dir,
+				name:     item.Filename,
+				size:     item.Size,
+				mtime:    item.CreatedAt,
+				isAdmin:  isAdmin,
+				username: username,
+				fs:       fs,
+				notReady: true,
+			}, nil
 		}
 	}
 
