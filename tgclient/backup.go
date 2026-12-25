@@ -4,9 +4,11 @@ import (
 	"archive/zip"
 	"context"
 	"fmt"
+	stdhtml "html"
 	"io"
 	"log"
 	"os"
+	posixpath "path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -147,7 +149,9 @@ func PerformBackup(ctx context.Context, cfg *config.Config) error {
 	}
 
 	sender := message.NewSender(mainApi)
-	up := uploader.NewUploader(mainApi).WithThreads(cfg.UploadThreads)
+	up := uploader.NewUploader(mainApi).
+		WithPartSize(uploader.MaximumPartSize).
+		WithThreads(cfg.UploadThreads)
 
 	log.Printf("[Backup] Uploading backup bundle (%s)...", utils.FormatBytes(stat.Size()))
 
@@ -157,7 +161,8 @@ func PerformBackup(ctx context.Context, cfg *config.Config) error {
 	}
 	defer f.Close()
 
-	tgFile, err := up.FromReader(ctx, filepath.Base(finalZipPath), io.LimitReader(f, stat.Size()))
+	baseName := filepath.Base(finalZipPath)
+	tgFile, err := up.Upload(ctx, uploader.NewUpload(baseName, io.LimitReader(f, stat.Size()), stat.Size()))
 	if err != nil {
 		log.Printf("[Backup] Failed to upload: %v", err)
 		backupMutex.Lock()
@@ -168,9 +173,9 @@ func PerformBackup(ctx context.Context, cfg *config.Config) error {
 	}
 
 	caption := fmt.Sprintf("<b>📦 TeleCloud Automated Backup</b>\n\n<b>File:</b> %s\n<b>Size:</b> %s\n<b>Date:</b> %s\n\n#backup",
-		filepath.Base(finalZipPath), utils.FormatBytes(stat.Size()), time.Now().Format("2006-01-02 15:04:05"))
+		stdhtml.EscapeString(baseName), utils.FormatBytes(stat.Size()), time.Now().Format("2006-01-02 15:04:05"))
 
-	docBuilder := message.UploadedDocument(tgFile, html.String(nil, caption)).Filename(filepath.Base(finalZipPath))
+	docBuilder := message.UploadedDocument(tgFile, html.String(nil, caption)).Filename(baseName)
 	_, err = sender.To(peer).Media(ctx, docBuilder)
 	if err != nil {
 		log.Printf("[Backup] Failed to send to group: %v", err)
@@ -238,7 +243,8 @@ func zipBackupBundle(dbPath, thumbsDir, targetZip string) error {
 		if err == nil {
 			// Save in ZIP under "data/master.key" or "master.key" depending on where it was found
 			zipPath := "master.key"
-			if strings.Contains(keyFile, "data/") || strings.Contains(keyFile, "/app/data") {
+			normalizedKeyFile := filepath.ToSlash(keyFile)
+			if strings.Contains(normalizedKeyFile, "data/") || strings.Contains(normalizedKeyFile, "/app/data") {
 				zipPath = "data/master.key"
 			}
 			w, err := archive.Create(zipPath)
@@ -265,7 +271,7 @@ func zipBackupBundle(dbPath, thumbsDir, targetZip string) error {
 			if err != nil {
 				return err
 			}
-			header.Name = filepath.Join("thumbnails", relPath)
+			header.Name = posixpath.Join("thumbnails", filepath.ToSlash(relPath))
 			header.Method = zip.Deflate
 
 			writer, err := archive.CreateHeader(header)

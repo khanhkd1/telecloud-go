@@ -27,6 +27,7 @@ func (h *Handler) handleGetLogin(c *gin.Context) {
 	setCSRFCookie(c)
 	c.HTML(http.StatusOK, "login.html", gin.H{
 		"version": h.cfg.Version,
+		"asset_v": h.AssetVersion(),
 	})
 }
 
@@ -69,12 +70,12 @@ func (h *Handler) handlePostLogin(c *gin.Context) {
 	} else {
 		var child struct {
 			Hash        string `db:"password_hash"`
-			ForceChange int    `db:"force_password_change"`
+			ForceChange bool   `db:"force_password_change"`
 		}
 		err := database.RODB.Get(&child, "SELECT password_hash, force_password_change FROM child_accounts WHERE username = ?", username)
 		if err == nil && bcrypt.CompareHashAndPassword([]byte(child.Hash), []byte(password)) == nil {
 			authSuccess = true
-			forceChange = child.ForceChange == 1
+			forceChange = child.ForceChange
 		}
 	}
 
@@ -144,6 +145,7 @@ func (h *Handler) handleGetResetAdmin(c *gin.Context) {
 	setCSRFCookie(c)
 	c.HTML(http.StatusOK, "reset-admin.html", gin.H{
 		"version": h.cfg.Version,
+		"asset_v": h.AssetVersion(),
 	})
 }
 
